@@ -1,7 +1,7 @@
 # Tools for this repository. Run them through mise (`mise exec -- …`), so
 # every machine runs checks with the same releases.
 [tools]
-node = "24.22.3"
+node = "24.24.0"
 biome = "2.5.14"
 markdownlint-cli2 = "0.24.1"
 shfmt = "3.14.1"

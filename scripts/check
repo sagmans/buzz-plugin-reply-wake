@@ -60,8 +60,8 @@ SMOKE_TIMEOUT_SECONDS=180
 SEMGREP_TIMEOUT_SECONDS=300
 TRIVY_TIMEOUT_SECONDS=300
 SEMGREP_REGISTRY_CONFIG=p/javascript
-# Security floor: carries the November 2026 Node.js CVE fixes.
-NODE_MIN_VERSION=24.22.3
+# Security floor: carries the December 2026 Node.js CVE fixes.
+NODE_MIN_VERSION=24.24.0
 # Minimum versions: the releases these flags and rule sets were verified with.
 SHELLCHECK_MIN_VERSION=0.10.0
 SHFMT_MIN_VERSION=3.8.0
