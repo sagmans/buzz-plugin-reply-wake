@@ -59,7 +59,7 @@ SMOKE_TIMEOUT_SECONDS=180
 # Network scanners must not freeze a push on a dead connection.
 SEMGREP_TIMEOUT_SECONDS=300
 TRIVY_TIMEOUT_SECONDS=300
-SEMGREP_REGISTRY_CONFIG=p/javascript
+SEMGREP_RULES_DIR="$HOOK_LIB/semgrep"
 # Security floor: carries the December 2026 Node.js CVE fixes.
 NODE_MIN_VERSION=24.24.0
 # Minimum versions: the releases these flags and rule sets were verified with.
@@ -86,10 +86,11 @@ PRIVATE_PATTERNS=(
 	'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 )
 # Email-shaped text that is public by design: RFC 2606 example domains.
-PRIVATE_ALLOWED_RE='@example\.(com|org|net)'
+PRIVATE_ALLOWED_RE='^[A-Za-z0-9._%+-]+@example\.(com|org|net)$'
 # Files copied from the hook template stay byte-identical to it, so their
 # style is the template's concern; repo-owned shell lives elsewhere.
 TEMPLATE_SHELL_RE="($TEMPLATE_HOOK_RE|^scripts/setup-hooks$)"
+SHELL_SHEBANG_RE='^#![[:space:]]*/(usr/)?bin/(env[[:space:]]+(-S[[:space:]]+)?)?(ba|z|k|da)?sh([[:space:]]|$)'
 
 quick=0
 if [ "${1:-}" = --quick ]; then
@@ -246,9 +247,12 @@ check_shell() {
 	local path shells=() first
 	for path in "${files[@]}"; do
 		[[ "$path" =~ $TEMPLATE_SHELL_RE ]] && continue
+		[ ! -L "$path" ] && [ -f "$path" ] || continue
 		first=''
 		IFS= read -r first <"$path" || true
-		case "$path:$first" in *.sh:* | *':#!'*sh) shells+=("$path") ;; esac
+		if [[ "$path" == *.sh ]] || [[ "$first" =~ $SHELL_SHEBANG_RE ]]; then
+			shells+=("$path")
+		fi
 	done
 	[ "${#shells[@]}" -gt 0 ] || return 0
 	require_tool "$CHECK" shellcheck "$SHELLCHECK_MIN_VERSION" 'install shellcheck (https://www.shellcheck.net)' shellcheck --version ||
@@ -259,12 +263,24 @@ check_shell() {
 	shfmt --diff "${shells[@]}" || fail "shfmt would reformat these files; run: shfmt --write <file>"
 }
 
-# Fail on any private-data shape; print path:line so it is fixed in one pass.
+# Fail on any private-data shape; print path:line:match so it is fixed in one
+# pass. Allowed public matches are filtered per match, so an allowed value on
+# a line cannot hide a private one next to it.
 check_private_data() {
-	local pattern hits found=0
+	local pattern raw hits rc found=0
 	[ "${#files[@]}" -gt 0 ] || return 0
 	for pattern in "${PRIVATE_PATTERNS[@]}"; do
-		hits="$(grep -n -I -E -- "$pattern" "${files[@]}" | grep -v -E -- "$PRIVATE_ALLOWED_RE" || true)"
+		rc=0
+		raw="$(grep -H -n -o -I -E -- "$pattern" "${files[@]}")" || rc=$?
+		[ "$rc" -le 1 ] || fail "private-data scan failed for pattern '$pattern' (grep exit $rc)"
+		hits=''
+		if [ -n "$raw" ]; then
+			hits="$(awk -v allowed="$PRIVATE_ALLOWED_RE" '{
+				match_text = $0
+				sub(/^[^:]*:[0-9]+:/, "", match_text)
+				if (match_text !~ allowed) print
+			}' <<<"$raw")"
+		fi
 		if [ -n "$hits" ]; then
 			echo >&2 "❌ $CHECK: private-data pattern '$pattern' matched:"
 			printf '%s\n' "$hits" | sed 's/^/   /' >&2
@@ -307,8 +323,7 @@ check_complexity() {
 		fail "lizard: a function is above CCN $LIZARD_MAX_CCN or $LIZARD_MAX_LENGTH lines"
 }
 
-# The registry JavaScript rule set adds browser-specific rules (DOM XSS,
-# insecure randomness, ...) to the generic hook's vendored offline rules.
+# Scan every JavaScript source in the tree with the vendored offline Semgrep rules.
 check_semgrep() {
 	local path sources=()
 	for path in "${files[@]}"; do
@@ -316,17 +331,20 @@ check_semgrep() {
 	done
 	[ "${#sources[@]}" -gt 0 ] || return 0
 	run_step 'semgrep version' "$LOCAL_TIMEOUT_SECONDS" \
-		require_tool "$CHECK" semgrep "$SEMGREP_MIN_VERSION" 'install semgrep (https://semgrep.dev)' semgrep --version
-	run_step 'semgrep registry scan' "$SEMGREP_TIMEOUT_SECONDS" semgrep scan --config "$SEMGREP_REGISTRY_CONFIG" \
-		--metrics=off --disable-version-check --error --quiet -- "${sources[@]}" ||
-		fail "semgrep $SEMGREP_REGISTRY_CONFIG failed (finding, network error or timeout)"
+		require_tool "$CHECK" semgrep "$SEMGREP_MIN_VERSION" 'install semgrep (https://semgrep.dev)' semgrep --version ||
+		fail "semgrep prerequisite failed"
+	run_step 'semgrep vendored scan' "$SEMGREP_TIMEOUT_SECONDS" env SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0 \
+		semgrep scan --config "$SEMGREP_RULES_DIR" --metrics=off --disable-version-check \
+		--severity ERROR --error --quiet -- "${sources[@]}" ||
+		fail "semgrep ($SEMGREP_RULES_DIR) failed (finding, error or timeout)"
 }
 
 # Second, independent secret engine next to gitleaks, plus misconfiguration
 # rules for any workflow or container file a later change adds.
 check_trivy() {
 	run_step 'trivy version' "$LOCAL_TIMEOUT_SECONDS" \
-		require_tool "$CHECK" trivy "$TRIVY_MIN_VERSION" 'install trivy (https://trivy.dev)' trivy --version
+		require_tool "$CHECK" trivy "$TRIVY_MIN_VERSION" 'install trivy (https://trivy.dev)' trivy --version ||
+		fail "trivy prerequisite failed"
 	run_step 'trivy scan' "$TRIVY_TIMEOUT_SECONDS" trivy fs --quiet --scanners secret,misconfig \
 		--skip-dirs .git --exit-code 1 --timeout "${TRIVY_TIMEOUT_SECONDS}s" . ||
 		fail "trivy found secrets or misconfigurations (or failed to run)"

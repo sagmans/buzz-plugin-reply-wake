@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full repo checks (smoke scenarios, Markdown, complexity, semgrep registry
+# Full repo checks (smoke scenarios, Markdown, complexity, vendored semgrep
 # rules, trivy) on every pushed commit, so no commit in the published history
 # is broken or carries private data. Uses this checkout's scripts/check, not
 # the pushed commit's copy, so a commit cannot weaken the checks that judge it.
@@ -8,9 +8,29 @@ set -euo pipefail
 # shellcheck source=/dev/null
 . "${HOOK_HELPERS:?run from .githooks (scripts/setup-hooks)}"
 
-check="$(git rev-parse --show-toplevel)/scripts/check"
+readonly CHECK_SCRIPT='scripts/check'
+readonly REPO_CHECK_TIMEOUT_SECONDS=900
+
+top="$(git rev-parse --show-toplevel)"
+check="$top/$CHECK_SCRIPT"
+if [ -L "$check" ] || [ ! -x "$check" ]; then
+	echo >&2 "❌ pre-push: $CHECK_SCRIPT is missing, a symlink, or not executable"
+	exit 1
+fi
+
+: "${HOOK_STDIN_FILE:?run from .githooks/pre-push}"
+has_non_delete=0
+# shellcheck disable=SC2034  # ref protocol fields unused here
+while read -r _lr local_sha _rr _rs; do
+	[ -n "$local_sha" ] || continue
+	is_null_oid "$local_sha" && continue
+	has_non_delete=1
+	break
+done <"$HOOK_STDIN_FILE"
+[ "$has_non_delete" -eq 1 ] || exit 0
+
 shas=$(pushed_shas <"$HOOK_STDIN_FILE") || exit 1
 for sha in $shas; do
 	echo "repo-check: commit ${sha:0:12}"
-	at_sha "$sha" "$check" || exit 1
+	at_sha "$sha" run_step "repository checks (${sha:0:12})" "$REPO_CHECK_TIMEOUT_SECONDS" "$check" || exit 1
 done

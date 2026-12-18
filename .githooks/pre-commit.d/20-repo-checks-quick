@@ -1,22 +1,45 @@
 #!/usr/bin/env bash
 # Fast repo checks (JS syntax, Biome, manifest, shell lint, private-data guard) on
 # exactly what is being committed. The staged index is exported to a temporary
-# tree, so a partly staged file is judged by its staged half and `commit -a`
-# or `commit <paths>` are judged by the index git chose.
+# tree (rejecting non-regular entries), so a partly staged file is judged by its
+# staged half and `commit -a` or `commit <paths>` are judged by the index git chose.
 set -euo pipefail
 
 # shellcheck source=/dev/null
 . "${HOOK_HELPERS:?run from .githooks (scripts/setup-hooks)}"
 
+readonly TMP_PREFIX='hook-repo-quick'
+readonly CHECK_SCRIPT='scripts/check'
+
 top="$(git rev-parse --show-toplevel)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/hook-repo-quick.XXXXXX")"
+if [ -L "$top/$CHECK_SCRIPT" ] || [ ! -x "$top/$CHECK_SCRIPT" ]; then
+	echo >&2 "❌ pre-commit: $CHECK_SCRIPT is missing, a symlink, or not executable"
+	exit 1
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/${TMP_PREFIX}.XXXXXX")"
 # Only the mktemp directory this run created, never a computed parent.
 cleanup() {
-	case "$tmp" in
-	*/hook-repo-quick.*) rm -rf -- "$tmp" ;;
+	local rc=$?
+	case "${tmp:-}" in
+	*/"${TMP_PREFIX}".*) rm -rf -- "$tmp" ;;
 	esac
+	return "$rc"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
-staged_git checkout-index --all --prefix="$tmp/"
-"$top/scripts/check" --quick "$tmp"
+regular=()
+while IFS= read -r -d '' entry; do
+	mode="${entry%% *}"
+	path="${entry#*$'\t'}"
+	case "$mode" in
+	100644 | 100755) regular+=("$path") ;;
+	*)
+		echo >&2 "❌ pre-commit: staged non-regular entry (mode $mode): $path"
+		exit 1
+		;;
+	esac
+done < <(staged_git ls-files -s -z)
+[ "${#regular[@]}" -gt 0 ] || exit 0
+printf '%s\0' "${regular[@]}" | staged_git checkout-index -f -z --stdin --prefix="$tmp/"
+"$top/$CHECK_SCRIPT" --quick "$tmp"
