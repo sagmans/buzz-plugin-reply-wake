@@ -19,16 +19,6 @@ if [ -L "$check" ] || [ ! -x "$check" ]; then
 fi
 
 : "${HOOK_STDIN_FILE:?run from .githooks/pre-push}"
-has_non_delete=0
-# shellcheck disable=SC2034  # ref protocol fields unused here
-while read -r _lr local_sha _rr _rs; do
-	[ -n "$local_sha" ] || continue
-	is_null_oid "$local_sha" && continue
-	has_non_delete=1
-	break
-done <"$HOOK_STDIN_FILE"
-[ "$has_non_delete" -eq 1 ] || exit 0
-
 shas=$(pushed_shas <"$HOOK_STDIN_FILE") || exit 1
 for sha in $shas; do
 	echo "repo-check: commit ${sha:0:12}"

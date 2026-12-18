@@ -275,11 +275,14 @@ check_private_data() {
 		[ "$rc" -le 1 ] || fail "private-data scan failed for pattern '$pattern' (grep exit $rc)"
 		hits=''
 		if [ -n "$raw" ]; then
-			hits="$(awk -v allowed="$PRIVATE_ALLOWED_RE" '{
-				match_text = $0
-				sub(/^[^:]*:[0-9]+:/, "", match_text)
-				if (match_text !~ allowed) print
-			}' <<<"$raw")"
+			hits="$(PRIVATE_ALLOWED_RE="$PRIVATE_ALLOWED_RE" awk '
+				BEGIN { allowed = ENVIRON["PRIVATE_ALLOWED_RE"] }
+				{
+					match_text = $0
+					sub(/^[^:]*:[0-9]+:/, "", match_text)
+					if (match_text !~ allowed) print
+				}
+			' <<<"$raw")"
 		fi
 		if [ -n "$hits" ]; then
 			echo >&2 "❌ $CHECK: private-data pattern '$pattern' matched:"
